@@ -225,6 +225,7 @@ PAGE = r'''<!DOCTYPE html>
   #artist { font-size: calc(var(--k) * var(--f) * 14vmin); font-weight: 500; line-height: 1.1; }
   #album  { font-size: calc(var(--k) * var(--f) * 10vmin); opacity: .8; line-height: 1.1; }
   #title, #artist, #album { overflow-wrap: anywhere; }
+  #artist:empty, #album:empty { display: none; }  /* source without artist / album: no leftover gap */
   #bar { position: absolute; left: 20%; right: 20%; bottom: 6vmin; height: 1.2vmin;
     border-radius: 1vmin; background: rgba(255,255,255,.2); overflow: hidden; }
   #fill { height: 100%; width: 0; background: rgba(255,255,255,.85); }
