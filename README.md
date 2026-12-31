@@ -119,6 +119,12 @@ Run the installer again. It replaces `server.py` and restarts the service:
 curl -fsSL https://raw.githubusercontent.com/javicane/wiim-view-android/main/install.sh | bash
 ```
 
+If you installed with `VIEW=cover`, add it again when updating. Otherwise the boot script goes back to the simple view:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/javicane/wiim-view-android/main/install.sh | VIEW=cover bash
+```
+
 ## Useful commands
 
 | What | Command |
