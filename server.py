@@ -244,14 +244,45 @@ PAGE = r'''<!DOCTYPE html>
 
   #hint { position: fixed; bottom: 2vmin; right: 3vmin; font-size: 2.4vmin; opacity: .35; }
   body.fs #hint { display: none; }
+
+  /* ---------- Cover view (?view=cover): album art, blurred background, source / quality / volume ---------- */
+  #bg, #art, #footer { display: none; }
+  body.cover:not(.idle) { background: #000; }
+  body.cover #bg { display: block; position: fixed; inset: -10%; background-size: cover; background-position: center;
+    filter: blur(60px) brightness(.45) saturate(1.3); }
+  body.cover main { justify-content: flex-start; gap: 5vmin; padding: 6vmin 6vmin 13vmin; text-align: left; }
+  body.cover #art { display: block; flex: none; height: calc(100vh - 19vmin); width: calc(100vh - 19vmin);
+    max-width: 45vw; max-height: 45vw; border-radius: 2vmin; object-fit: cover; background: #222;
+    box-shadow: 0 2vmin 6vmin rgba(0,0,0,.6); }
+  body.cover #meta { flex: 1; min-width: 0; min-height: 0; }
+  body.cover #title  { font-size: calc(var(--k) * var(--f) * 15vmin); }
+  body.cover #artist { font-size: calc(var(--k) * var(--f) * 10vmin); }
+  body.cover #album  { font-size: calc(var(--k) * var(--f) * 7.5vmin); }
+  body.cover #footer { display: flex; flex-wrap: wrap; gap: 2vmin; margin-top: 1vmin; font-size: 3.4vmin; opacity: .8; }
+  body.cover .chip { border: 1px solid rgba(255,255,255,.4); border-radius: 99px; padding: .5vmin 2.2vmin; }
+  body.cover #bar { left: 6vmin; right: 6vmin; }
+  body.cover.noart #art { display: none; }
+  body.cover.noart main { justify-content: center; text-align: center; }
+  body.cover.noart #footer { justify-content: center; }
+  body.cover.paused #meta { opacity: 1; }
+  body.cover.paused #art { filter: grayscale(.6) brightness(.6); }
+  @media (orientation: portrait) {
+    body.cover main { flex-direction: column; justify-content: center; text-align: center; padding: 6vmin 6vw 13vmin; }
+    body.cover #art { width: 80vw; height: 80vw; max-width: 50vh; max-height: 50vh; }
+    body.cover #meta { flex: 0 1 auto; width: 100%; }
+    body.cover #footer { justify-content: center; }
+  }
 </style>
 </head>
 <body class="idle">
+<div id="bg"></div>
 <main>
+  <img id="art" alt="" onerror="setArt('')">
   <div id="meta">
     <div id="title"></div>
     <div id="artist"></div>
     <div id="album"></div>
+    <div id="footer"></div>
   </div>
   <div id="bar"><div id="fill"></div></div>
 </main>
@@ -266,7 +297,10 @@ const $ = id => document.getElementById(id);
 const SOURCES = { SPOTIFY: "Spotify", TIDAL: "Tidal", AIRPLAY: "AirPlay", DLNA: "DLNA",
   "HDMI": "TV (HDMI)", "OPTICAL": "Optical", "LINE-IN": "Line in", "BLUETOOTH": "Bluetooth",
   "PHONO": "Phono", "COAXIAL": "Coaxial", "USB": "USB", "RADIO-NETWORK": "Radio" };
-let state = {}, lastFetch = 0, lastText = "";
+let state = {}, lastFetch = 0, lastText = "", lastArt = null;
+const params = new URLSearchParams(location.search);
+const COVER = params.get("view") === "cover";
+document.body.classList.toggle("cover", COVER);
 
 // At most 90 characters (2 lines of ~45); longer text is cut at the last word and ends with an ellipsis
 const MAX = 90;
@@ -278,6 +312,24 @@ const clip = t => {
   return (sp > MAX * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,.;:\-\u2013(]+$/, "") + "\u2026";
 };
 const sourceName = s => SOURCES[(s || "").toUpperCase()] || s || "";
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+// Cover view: show the album art, or hide it (and the blurred background) when there is none
+function setArt(url) {
+  document.body.classList.toggle("noart", !url);
+  $("bg").style.backgroundImage = url ? `url("${url}")` : "none";
+  if (url) $("art").src = url; else $("art").removeAttribute("src");
+  fit();
+}
+
+// Cover view footer: source, quality and volume
+function chips(d) {
+  const out = [sourceName(d.source)];
+  if (d.bits && d.rate) out.push(`${Math.min(d.bits, 24)} bit / ${(d.rate / 1000).toFixed(1).replace(".0", "")} kHz`);
+  else if (d.bitrate) out.push(`${d.bitrate} kbps`);
+  if (d.volume != null) out.push(`Vol ${d.volume}`);
+  return out.filter(Boolean).map(c => `<span class="chip">${esc(c)}</span>`).join("");
+}
 
 function render() {
   const d = state;
@@ -295,15 +347,26 @@ function render() {
     $("title").textContent = clip(d.title);
     $("artist").textContent = clip(d.artist);
     $("album").textContent = clip(d.album);
+    if (COVER) $("footer").innerHTML = chips(d);
     fit();
+  }
+  if (COVER) {
+    const html = chips(d);
+    if ($("footer").innerHTML !== html) { $("footer").innerHTML = html; fit(); }
+    if ((d.art || "") !== lastArt) {
+      lastArt = d.art || "";
+      setArt(lastArt);
+    }
   }
   progress();
 }
 
 async function poll() {
-  const q = new URLSearchParams(location.search);
-  if (q.has("t")) {  // preview mode: ?t=title&a=artist&d=album
-    state = { state: "PLAYING", title: q.get("t"), artist: q.get("a"), album: q.get("d"), position: 60, duration: 200 };
+  const q = params;
+  if (q.has("t")) {  // preview mode: ?t=title&a=artist&d=album (cover view also: &art=URL&src=SPOTIFY&vol=20&bits=24&rate=96000&paused)
+    state = { state: q.has("paused") ? "PAUSED_PLAYBACK" : "PLAYING", title: q.get("t"), artist: q.get("a"), album: q.get("d"),
+      art: q.get("art"), source: q.get("src") || "SPOTIFY", volume: q.get("vol") || 20,
+      bits: q.get("bits") || 16, rate: q.get("rate") || 44100, position: 60, duration: 200 };
     lastFetch = Date.now(); render(); return;
   }
   try {

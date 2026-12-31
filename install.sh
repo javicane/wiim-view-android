@@ -9,6 +9,8 @@ REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/javicane/wiim-view-andro
 APP_DIR="$HOME/wiim-view"
 SERVICE_DIR="$PREFIX/var/service/wiim-view"
 BOOT_SCRIPT="$HOME/.termux/boot/wiim-view"
+# Which view the boot script opens: run with VIEW=cover for the album-art view
+BOOT_URL="http://localhost:8080${VIEW:+/?view=$VIEW}"
 
 step() { printf '\n\033[1;32m==> %s\033[0m\n' "$1"; }
 
@@ -36,13 +38,13 @@ ln -sf "$PREFIX/share/termux-services/svlogger" "$SERVICE_DIR/log/run"
 
 step "Adding the Termux:Boot script"
 mkdir -p "$(dirname "$BOOT_SCRIPT")"
-cat > "$BOOT_SCRIPT" <<'EOF'
+cat > "$BOOT_SCRIPT" <<EOF
 #!/data/data/com.termux/files/usr/bin/sh
 # Runs at phone startup when the Termux:Boot app is installed.
 termux-wake-lock
-. "$PREFIX/etc/profile"
+. "\$PREFIX/etc/profile"
 sleep 10
-am start -a android.intent.action.VIEW -d http://localhost:8080
+am start -a android.intent.action.VIEW -d "$BOOT_URL"
 EOF
 chmod +x "$BOOT_SCRIPT"
 
@@ -53,9 +55,9 @@ if sv status wiim-view >/dev/null 2>&1; then
   sv restart wiim-view
   sleep 2
   sv status wiim-view
-  printf '\nDone. Open http://localhost:8080 in Chrome.\n'
+  printf '\nDone. Open %s in Chrome.\n' "$BOOT_URL"
 else
   printf '\n\033[1;33mAlmost done:\033[0m close Termux completely (type \033[1mexit\033[0m) and open it again.\n'
-  printf 'The service starts on its own when Termux opens. Then open http://localhost:8080 in Chrome.\n'
+  printf 'The service starts on its own when Termux opens. Then open %s in Chrome.\n' "$BOOT_URL"
   printf 'Check it with: sv status wiim-view\n'
 fi

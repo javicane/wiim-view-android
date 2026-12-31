@@ -4,13 +4,16 @@ Turn an old Android phone or tablet into a big, always-on **"Now Playing" screen
 
 The WiiM Ultra has a nice screen, but it's small and hard to read from the couch. WiiM View shows the **song, artist and album in big letters** on any Android device next to your setup, while you keep controlling everything from the WiiM Home app, Spotify or whatever you normally use.
 
-| Now playing | Long names | Nothing playing |
-|---|---|---|
-| ![Now playing](docs/now-playing.png) | ![Long names](docs/long-names.png) | ![Idle](docs/idle.png) |
+I kept the default view simple: just big text, readable from across the room. If you prefer album art, there's a **cover view** too (see [Views](#views)).
+
+| Simple view (default) | Cover view |
+|---|---|
+| ![Simple view](docs/now-playing.png) | ![Cover view](docs/cover.png) |
 
 ## Features
 
 - **Big, readable text.** Song, artist and album auto-size to fill the screen. Long names wrap to at most two lines (cut at 90 characters) and the title always stays the largest.
+- **Two views:** a simple, text-only view, and a cover view with album art, a blurred background and source / quality / volume.
 - **Progress bar** at the bottom.
 - **Idle screen.** When nothing is playing (or you're on a TV / HDMI / optical input, which has no track info), it shows a clock, the current source and the volume.
 - **Finds your WiiM automatically.** No IP to type. If the router gives the WiiM a new address, it finds it again.
@@ -72,6 +75,33 @@ Tap the screen once to go full screen (it also tries to lock landscape). That's 
 
 You can also open `http://<android-device-ip>:8080` from any other device on your network.
 
+## Views
+
+Pick a view with the address you open in Chrome. You can switch any time; nothing to reinstall.
+
+| View | Address | Shows |
+|---|---|---|
+| **Simple** (default) | `http://localhost:8080` | Song, artist and album in big letters on a dark green background, and a progress bar. |
+| **Cover** | `http://localhost:8080/?view=cover` | Album art, a blurred background made from the cover's colors, song / artist / album, and source, quality (bit depth / sample rate) and volume. |
+
+Both views fit long names the same way, work in landscape and portrait, and share the same idle screen:
+
+| Long names (simple) | Long names (cover) | Nothing playing |
+|---|---|---|
+| ![Long names, simple view](docs/long-names.png) | ![Long names, cover view](docs/cover-long-names.png) | ![Idle screen](docs/idle.png) |
+
+<img src="docs/cover-portrait.png" alt="Cover view in portrait" width="260">
+
+When a source has no album art (some radio stations, for example), the cover view hides the art and centers the text.
+
+**Start on boot with the cover view:** install with `VIEW=cover`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/javicane/wiim-view-android/main/install.sh | VIEW=cover bash
+```
+
+Or edit `~/.termux/boot/wiim-view` and change the address at the end to `http://localhost:8080/?view=cover`.
+
 ## Make it a dedicated display
 
 - **Battery:** Settings → Apps → Termux → Battery → **Unrestricted**. Without this, Android may kill Termux after a few hours.
@@ -122,6 +152,12 @@ To see how a song would look without playing it, add `t` (title), `a` (artist) a
 http://localhost:8080/?t=Crimen&a=Gustavo%20Cerati&d=Ahi%20Vamos
 ```
 
+For the cover view, add `view=cover` and optionally `art` (image URL), `src` (`SPOTIFY`, `TIDAL`, `AIRPLAY`...), `vol`, `bits`, `rate` and `paused`:
+
+```
+http://localhost:8080/?view=cover&t=Crimen&a=Gustavo%20Cerati&d=Ahi%20Vamos&src=TIDAL&bits=24&rate=96000&vol=30
+```
+
 Open `http://localhost:8080` without parameters to go back to the live view.
 
 ## Troubleshooting
@@ -151,7 +187,7 @@ Some inputs (HDMI ARC, optical, line in, Bluetooth on some devices) don't carry 
 2. Every 2 seconds the page asks the server for the current state, and the server queries the WiiM over its local UPnP interface (`AVTransport` and `RenderingControl`, port 49152). That's the same information the WiiM shows on its own screen.
 3. The page renders it in Chrome.
 
-Everything stays on your local network. Nothing is sent to the internet.
+Everything stays on your local network. The only outside request is the cover view loading the album art image from the URL the WiiM reports (for example Spotify's image server).
 
 It also runs on a Raspberry Pi, Mac, Linux or Windows machine: `python3 server.py` and open `http://<that-machine-ip>:8080` from any browser.
 
