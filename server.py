@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""WiiM View: a full-screen "Now Playing" display for WiiM streamers.
+
+Uses only the Python standard library, so it runs anywhere Python 3 runs
+(Android/Termux, Raspberry Pi, macOS, Linux, Windows).
+
+Usage:  python3 server.py                     (finds the WiiM automatically)
+        WIIM_IP=192.168.1.50 python3 server.py
+        PORT=9000 python3 server.py
+Then open http://localhost:8080 on the same device, or http://<this-device-ip>:8080 from another one.
+"""
+
+import html
+import json
+import os
+import re
+import socket
+import urllib.request
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("PORT", 8080))
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+NS = {
+    "dc": "http://purl.org/dc/elements/1.1/",
+    "upnp": "urn:schemas-upnp-org:metadata-1-0/upnp/",
+    "song": "www.wiimu.com/song/",
+    "didl": "urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/",
+}
+
+
+CACHE = os.path.join(HERE, ".wiim_ip")
+
+
+def is_wiim(ip, timeout=3):
+    try:
+        url = f"http://{ip}:49152/description.xml"
+        desc = urllib.request.urlopen(url, timeout=timeout).read().decode(errors="ignore")
+        return "WiiM" in desc or "Linkplay" in desc
+    except OSError:
+        return False
+
+
+def local_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))  # sends nothing, just picks the network interface
+        return s.getsockname()[0]
+    finally:
+        s.close()
+
+
+def ssdp_search():
+    msg = (
+        "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
+        'MAN: "ssdp:discover"\r\nMX: 2\r\n'
+        "ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n"
+    ).encode()
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(3)
+    try:
+        s.sendto(msg, ("239.255.255.250", 1900))
+        while True:
+            _, addr = s.recvfrom(4096)
+            if is_wiim(addr[0]):
+                return addr[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def scan_subnet():
+    """Fallback when SSDP is blocked (happens on some Android devices): probe every IP in the /24."""
+    from concurrent.futures import ThreadPoolExecutor
+    prefix = local_ip().rsplit(".", 1)[0]
+    ips = [f"{prefix}.{i}" for i in range(1, 255)]
+    with ThreadPoolExecutor(64) as pool:
+        for ip, ok in zip(ips, pool.map(lambda ip: is_wiim(ip, timeout=1), ips)):
+            if ok:
+                return ip
+    return None
+
+
+def find_wiim():
+    """Assumes a single WiiM: try the cached IP, then SSDP discovery, then a subnet scan."""
+    if os.environ.get("WIIM_IP"):
+        return os.environ["WIIM_IP"]
+    try:
+        cached = open(CACHE).read().strip()
+        if cached and is_wiim(cached):
+            return cached
+    except OSError:
+        pass
+    ip = ssdp_search() or scan_subnet()
+    if ip:
+        with open(CACHE, "w") as f:
+            f.write(ip)
+    return ip
+
+
+WIIM_IP = None
+
+
+def soap(path, service, action, args="<InstanceID>0</InstanceID>"):
+    body = (
+        '<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+        's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+        f'<u:{action} xmlns:u="urn:schemas-upnp-org:service:{service}:1">{args}</u:{action}>'
+        "</s:Body></s:Envelope>"
+    ).encode()
+    req = urllib.request.Request(
+        f"http://{WIIM_IP}:49152/upnp/control/{path}",
+        data=body,
+        headers={
+            "Content-Type": 'text/xml; charset="utf-8"',
+            "SOAPACTION": f'"urn:schemas-upnp-org:service:{service}:1#{action}"',
+        },
+    )
+    root = ET.fromstring(urllib.request.urlopen(req, timeout=3).read())
+    resp = root.find(".//{*}" + action + "Response")
+    return {child.tag.split("}")[-1]: (child.text or "") for child in resp}
+
+
+def to_seconds(t):
+    try:
+        h, m, s = (int(x) for x in t.split(":"))
+        return h * 3600 + m * 60 + s
+    except ValueError:
+        return 0
+
+
+def now_playing():
+    global WIIM_IP
+    try:
+        return read_wiim()
+    except OSError:
+        # The router may have given the WiiM a new IP: look for it again
+        WIIM_IP = find_wiim()
+        if not WIIM_IP:
+            raise
+        return read_wiim()
+
+
+def read_wiim():
+    media = soap("rendertransport1", "AVTransport", "GetMediaInfo")
+    transport = soap("rendertransport1", "AVTransport", "GetTransportInfo")
+    position = soap("rendertransport1", "AVTransport", "GetPositionInfo")
+    volume = soap("rendercontrol1", "RenderingControl", "GetVolume",
+                  "<InstanceID>0</InstanceID><Channel>Master</Channel>")
+
+    info = {
+        "state": transport.get("CurrentTransportState", ""),
+        "source": media.get("PlayMedium", ""),
+        "position": to_seconds(position.get("RelTime", "0:0:0")),
+        "duration": to_seconds(position.get("TrackDuration", "0:0:0")),
+        "volume": int(volume.get("CurrentVolume") or 0),
+    }
+
+    meta = media.get("CurrentURIMetaData", "")
+    if meta.startswith("<"):
+        try:
+            item = ET.fromstring(meta).find("didl:item", NS)
+            get = lambda tag: html.unescape((item.findtext(tag, "", NS) or "").strip())
+            info.update(
+                title=get("dc:title"),
+                artist=get("upnp:artist"),
+                album=get("upnp:album"),
+                art=get("upnp:albumArtURI"),
+                bits=get("song:format_s"),
+                rate=get("song:rate_hz"),
+                bitrate=get("song:bitrate"),
+                quality=get("song:actualQuality"),
+            )
+        except ET.ParseError:
+            pass
+    return info
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/api/now"):
+            try:
+                payload, status = json.dumps(now_playing()).encode(), 200
+            except Exception as e:  # WiiM off or unreachable
+                payload, status = json.dumps({"error": str(e)}).encode(), 502
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        page = PAGE.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(page)
+
+    def log_message(self, *args):
+        pass
+
+
+PAGE = r'''<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<title>WiiM View</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #000; color: #fff; overflow: hidden;
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+
+
+  /* --k is set by fit(): 1 = largest size, shrinks when the text does not fit */
+  main { --k: 1; position: relative; height: 100%; display: flex; align-items: center;
+    justify-content: center; padding: 5vmin 6vw 13vmin; text-align: center; }
+  #meta { width: 100%; max-height: 100%; overflow: hidden; display: flex; flex-direction: column;
+    gap: calc(var(--k) * 3.5vmin); }
+  #title, #artist, #album { --f: 1; }
+  #title  { font-size: calc(var(--k) * var(--f) * 24vmin); font-weight: 800; line-height: 1.05; }
+  #artist { font-size: calc(var(--k) * var(--f) * 14vmin); font-weight: 500; line-height: 1.1; }
+  #album  { font-size: calc(var(--k) * var(--f) * 10vmin); opacity: .8; line-height: 1.1; }
+  #title, #artist, #album { overflow-wrap: anywhere; }
+  #bar { position: absolute; left: 20%; right: 20%; bottom: 6vmin; height: 1.2vmin;
+    border-radius: 1vmin; background: rgba(255,255,255,.2); overflow: hidden; }
+  #fill { height: 100%; width: 0; background: rgba(255,255,255,.85); }
+  #title, #artist, #album { display: -webkit-box; -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical; overflow: hidden; }
+
+
+  /* Paused / nothing playing / source without metadata (TV) */
+  body.paused #meta { opacity: .5; }
+  #idle { display: none; position: absolute; inset: 0; flex-direction: column;
+    align-items: center; justify-content: center; gap: 3vmin; }
+  body:not(.idle) { background: #0a2a1e; }
+  body.idle main { display: none; }
+  body.idle #idle { display: flex; }
+  #clock { font-size: 22vmin; font-weight: 200; font-variant-numeric: tabular-nums; }
+  #idleInfo { font-size: 5vmin; opacity: .6; text-align: center; }
+
+  #hint { position: fixed; bottom: 2vmin; right: 3vmin; font-size: 2.4vmin; opacity: .35; }
+  body.fs #hint { display: none; }
+</style>
+</head>
+<body class="idle">
+<main>
+  <div id="meta">
+    <div id="title"></div>
+    <div id="artist"></div>
+    <div id="album"></div>
+  </div>
+  <div id="bar"><div id="fill"></div></div>
+</main>
+<div id="idle">
+  <div id="clock"></div>
+  <div id="idleInfo"></div>
+</div>
+<div id="hint">Tap the screen to go full screen</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const SOURCES = { SPOTIFY: "Spotify", TIDAL: "Tidal", AIRPLAY: "AirPlay", DLNA: "DLNA",
+  "HDMI": "TV (HDMI)", "OPTICAL": "Optical", "LINE-IN": "Line in", "BLUETOOTH": "Bluetooth",
+  "PHONO": "Phono", "COAXIAL": "Coaxial", "USB": "USB", "RADIO-NETWORK": "Radio" };
+let state = {}, lastFetch = 0, lastText = "";
+
+// At most 90 characters (2 lines of ~45); longer text is cut at the last word and ends with an ellipsis
+const MAX = 90;
+const clip = t => {
+  t = (t || "").trim();
+  if (t.length <= MAX) return t;
+  const cut = t.slice(0, MAX - 1);
+  const sp = cut.lastIndexOf(" ");
+  return (sp > MAX * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,.;:\-\u2013(]+$/, "") + "\u2026";
+};
+const sourceName = s => SOURCES[(s || "").toUpperCase()] || s || "";
+
+function render() {
+  const d = state;
+  const hasTrack = d.title && !d.error;
+  document.body.classList.toggle("idle", !hasTrack || d.state === "STOPPED" || d.state === "NO_MEDIA_PRESENT");
+  document.body.classList.toggle("paused", d.state === "PAUSED_PLAYBACK");
+
+  if (d.error) $("idleInfo").textContent = "Can't reach the WiiM";
+  else $("idleInfo").textContent = [sourceName(d.source), d.volume != null ? `Vol ${d.volume}` : ""].filter(Boolean).join(" \u00b7 ");
+
+  if (document.body.classList.contains("idle")) { lastText = ""; return; }
+  const text = [d.title, d.artist, d.album].join("|");
+  if (text !== lastText) {
+    lastText = text;
+    $("title").textContent = clip(d.title);
+    $("artist").textContent = clip(d.artist);
+    $("album").textContent = clip(d.album);
+    fit();
+  }
+  progress();
+}
+
+async function poll() {
+  const q = new URLSearchParams(location.search);
+  if (q.has("t")) {  // preview mode: ?t=title&a=artist&d=album
+    state = { state: "PLAYING", title: q.get("t"), artist: q.get("a"), album: q.get("d"), position: 60, duration: 200 };
+    lastFetch = Date.now(); render(); return;
+  }
+  try {
+    const r = await fetch("/api/now", { cache: "no-store" });
+    state = await r.json();
+  } catch (e) {
+    state = { error: String(e) };
+  }
+  lastFetch = Date.now();
+  render();
+}
+
+// 1) Each line shrinks on its own until it fits in 2 lines.
+// 2) Keep the hierarchy: title > artist > album.
+// 3) If the three together still don't fit on screen, shrink them all proportionally.
+function fit() {
+  const main = document.querySelector("main"), meta = $("meta");
+  const els = ["title", "artist", "album"].map($);
+  const twoLines = el => el.scrollHeight <= parseFloat(getComputedStyle(el).lineHeight) * 2 + 2
+    && el.scrollWidth <= el.clientWidth + 1;
+  main.style.setProperty("--k", 1);
+  for (const el of els) {
+    for (let f = 1; f >= 0.3; f -= 0.03) {
+      el.style.setProperty("--f", f);
+      if (twoLines(el)) break;
+    }
+  }
+  // Artist is at most 80% of the title size, album at most 80% of the artist size
+  const px = el => parseFloat(getComputedStyle(el).fontSize);
+  for (let i = 1; i < els.length; i++) {
+    const limit = px(els[i - 1]) * 0.8, cur = px(els[i]);
+    if (cur > limit) els[i].style.setProperty("--f", parseFloat(els[i].style.getPropertyValue("--f")) * limit / cur);
+  }
+  for (let k = 1; k >= 0.3; k -= 0.03) {
+    main.style.setProperty("--k", k);
+    if (meta.scrollHeight <= meta.clientHeight + 1 && els.every(twoLines)) return;
+  }
+}
+
+function progress() {
+  const dur = state.duration || 0;
+  const elapsed = (state.position || 0) + (state.state === "PLAYING" ? (Date.now() - lastFetch) / 1000 : 0);
+  $("fill").style.width = dur ? `${Math.min(elapsed / dur, 1) * 100}%` : "0";
+}
+
+function clock() {
+  $("clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+document.body.addEventListener("click", async () => {
+  try {
+    if (!document.fullscreenElement) {
+      await document.documentElement.requestFullscreen();
+      await screen.orientation?.lock?.("landscape").catch(() => {});
+    }
+  } catch (e) {}
+});
+addEventListener("resize", () => { lastText = ""; render(); });
+document.addEventListener("fullscreenchange", () =>
+  document.body.classList.toggle("fs", !!document.fullscreenElement));
+
+// Keep the screen on (works when the page is opened as localhost)
+async function keepAwake() {
+  try { await navigator.wakeLock?.request("screen"); } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) keepAwake(); });
+keepAwake();
+
+poll(); clock();
+setInterval(poll, 2000);
+setInterval(() => { clock(); progress(); }, 500);
+</script>
+</body>
+</html>
+'''
+
+
+if __name__ == "__main__":
+    print("Looking for the WiiM...", flush=True)
+    WIIM_IP = find_wiim()
+    print(f"WiiM found at {WIIM_IP}" if WIIM_IP else "WiiM not found yet, will keep trying", flush=True)
+    print(f"Open http://localhost:{PORT} on this device or http://{local_ip()}:{PORT} from another one", flush=True)
+    ThreadingHTTPServer(("", PORT), Handler).serve_forever()

@@ -1,0 +1,4 @@
+.wiim_ip
+__pycache__/
+*.pyc
+.DS_Store
