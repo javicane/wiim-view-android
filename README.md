@@ -51,7 +51,7 @@ Open Termux and paste this line (long-press → **Paste**), then press Enter:
 curl -fsSL https://raw.githubusercontent.com/javicane/wiim-view-android/main/install.sh | bash
 ```
 
-It installs Python, downloads WiiM View, registers it as a service and adds the boot script. It takes a couple of minutes. If it asks a question, press Enter to accept the default.
+It installs the Termux packages it needs (Python and termux-services), downloads WiiM View, registers it as a service and adds the boot script. It takes a couple of minutes and doesn't ask any questions.
 
 ### 3. Restart Termux
 

@@ -3,7 +3,14 @@
 # Installs Python, downloads server.py, registers it as a supervised service
 # (auto-restart if it crashes) and adds a Termux:Boot script.
 # Safe to run again: it updates server.py and keeps your setup.
+#
+# Usage: curl -fsSL https://raw.githubusercontent.com/javicane/wiim-view-android/main/install.sh | bash
 set -e
+
+# Everything lives inside main(), called on the last line, so bash reads the whole
+# script before running anything. With "curl | bash" this keeps commands that read
+# stdin (like apt prompts) from swallowing the rest of the script.
+main() {
 
 REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/javicane/wiim-view-android/main}"
 APP_DIR="$HOME/wiim-view"
@@ -15,8 +22,11 @@ BOOT_URL="http://localhost:8080${VIEW:+/?view=$VIEW}"
 step() { printf '\n\033[1;32m==> %s\033[0m\n' "$1"; }
 
 step "Installing packages (python, termux-services)"
-pkg update -y
-pkg install -y python termux-services curl
+# Non-interactive: never stop to ask about config files, keep the existing ones
+export DEBIAN_FRONTEND=noninteractive
+local apt_opts=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+pkg update "${apt_opts[@]}" </dev/null
+pkg install "${apt_opts[@]}" python termux-services curl </dev/null
 
 step "Downloading server.py to $APP_DIR"
 mkdir -p "$APP_DIR"
@@ -61,3 +71,6 @@ else
   printf 'The service starts on its own when Termux opens. Then open %s in Chrome.\n' "$BOOT_URL"
   printf 'Check it with: sv status wiim-view\n'
 fi
+}
+
+main "$@"
