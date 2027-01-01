@@ -12,7 +12,7 @@ I kept the default view simple: just big text, readable from across the room. If
 
 ## Features
 
-- **Big, readable text.** Song, artist and album auto-size to fill the screen, one line each, and the title stays the largest. Long names don't shrink past a readable size (about 25 characters per line, 20 for the artist): they scroll sideways instead, like a ticker.
+- **Big, readable text.** Song, artist and album auto-size to fill the screen, one line each, and the title stays the largest. Long names don't shrink past a readable size: they scroll sideways instead, one line at a time (see [Long names](#long-names)).
 - **Two views:** a simple, text-only view, and a cover view with album art, a blurred background and source / quality / volume.
 - **Progress bar** at the bottom.
 - **Idle screen.** When nothing is playing (or you're on a TV / HDMI / optical input, which has no track info), it shows a clock, the current source and the volume.
@@ -84,7 +84,7 @@ Pick a view with the address you open in Chrome. You can switch any time; nothin
 | **Simple** (default) | `http://localhost:8080` | Song, artist and album in big letters on a dark green background, and a progress bar. |
 | **Cover** | `http://localhost:8080/?view=cover` | Album art, a blurred background made from the cover's colors, song / artist / album, and source, quality (bit depth / sample rate) and volume. |
 
-Both views fit long names the same way, work in landscape and portrait, and share the same idle screen:
+Both views handle [long names](#long-names) the same way, work in landscape and portrait, and share the same idle screen:
 
 | Long names (simple) | Long names (cover) | Nothing playing |
 |---|---|---|
@@ -93,6 +93,14 @@ Both views fit long names the same way, work in landscape and portrait, and shar
 <img src="docs/cover-portrait.png" alt="Cover view in portrait" width="260">
 
 When a source has no album art (some radio stations, for example), the cover view hides the art and centers the text.
+
+### Long names
+
+Song, artist and album always take one line each. Each line shrinks to fit, but only down to a size that's still readable from the couch: roughly the size at which 25 characters fill the line for the song, 20 for the artist and 30 for the album. The song always stays the largest, then the artist, then the album.
+
+When a name doesn't fit even at that size, it shows the beginning with a fade on the right edge, and scrolls sideways like a ticker to show the rest. To keep it easy to follow, **only one line moves at a time**: the song goes all the way around once, then the artist, then the album, with a short pause between them, and then it starts again. Lines that fit stay still and are skipped.
+
+To tweak it, edit `server.py`: `MIN_CHARS` sets the minimum size of each line (fewer characters = bigger text, more scrolling), and `scrollInTurns()` sets the speed and the pause.
 
 **Start on boot with the cover view:** install with `VIEW=cover`:
 
