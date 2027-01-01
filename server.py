@@ -221,16 +221,27 @@ PAGE = r'''<!DOCTYPE html>
   #meta { width: 100%; max-height: 100%; overflow: hidden; display: flex; flex-direction: column;
     gap: calc(var(--k) * 3.5vmin); }
   #title, #artist, #album { --f: 1; }
-  #title  { font-size: calc(var(--k) * var(--f) * 24vmin); font-weight: 800; line-height: 1.05; }
-  #artist { font-size: calc(var(--k) * var(--f) * 14vmin); font-weight: 500; line-height: 1.1; }
-  #album  { font-size: calc(var(--k) * var(--f) * 10vmin); opacity: .8; line-height: 1.1; }
-  #title, #artist, #album { overflow-wrap: anywhere; }
+  /* --min is set by fit(): the text never gets smaller than that, it scrolls instead */
+  #title  { font-size: max(var(--min, 0px), calc(var(--k) * var(--f) * 24vmin)); font-weight: 800; line-height: 1.05; }
+  #artist { font-size: max(var(--min, 0px), calc(var(--k) * var(--f) * 14vmin)); font-weight: 500; line-height: 1.1; }
+  #album  { font-size: max(var(--min, 0px), calc(var(--k) * var(--f) * 10vmin)); opacity: .8; line-height: 1.1; }
   #artist:empty, #album:empty { display: none; }  /* source without artist / album: no leftover gap */
   #bar { position: absolute; left: 20%; right: 20%; bottom: 6vmin; height: 1.2vmin;
     border-radius: 1vmin; background: rgba(255,255,255,.2); overflow: hidden; }
   #fill { height: 100%; width: 0; background: rgba(255,255,255,.85); }
-  #title, #artist, #album { display: -webkit-box; -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical; overflow: hidden; }
+  /* Always one line each */
+  #title, #artist, #album { white-space: nowrap; overflow: hidden; }
+  /* Too long even at the minimum size: one line that scrolls like a train (two copies, loops seamlessly).
+     Only one line moves at a time, see scrollInTurns() */
+  /* Fade the right edge (there is more text); while moving, fade the left edge too */
+  #meta .scroll { text-align: left;
+    -webkit-mask-image: linear-gradient(90deg, #000 96%, transparent);
+    mask-image: linear-gradient(90deg, #000 96%, transparent); }
+  #meta .scroll.moving {
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 4%, #000 96%, transparent);
+    mask-image: linear-gradient(90deg, transparent, #000 4%, #000 96%, transparent); }
+  .run { display: inline-block; }
+  .run span { padding-right: 1.5em; }
 
 
   /* Paused / nothing playing / source without metadata (TV) */
@@ -256,9 +267,9 @@ PAGE = r'''<!DOCTYPE html>
     max-width: 45vw; max-height: 45vw; border-radius: 2vmin; object-fit: cover; background: #222;
     box-shadow: 0 2vmin 6vmin rgba(0,0,0,.6); }
   body.cover #meta { flex: 1; min-width: 0; min-height: 0; }
-  body.cover #title  { font-size: calc(var(--k) * var(--f) * 15vmin); }
-  body.cover #artist { font-size: calc(var(--k) * var(--f) * 10vmin); }
-  body.cover #album  { font-size: calc(var(--k) * var(--f) * 7.5vmin); }
+  body.cover #title  { font-size: max(var(--min, 0px), calc(var(--k) * var(--f) * 15vmin)); }
+  body.cover #artist { font-size: max(var(--min, 0px), calc(var(--k) * var(--f) * 10vmin)); }
+  body.cover #album  { font-size: max(var(--min, 0px), calc(var(--k) * var(--f) * 7.5vmin)); }
   body.cover #footer { display: flex; flex-wrap: wrap; gap: 2vmin; margin-top: 1vmin; font-size: 3.4vmin; opacity: .8; }
   body.cover .chip { border: 1px solid rgba(255,255,255,.4); border-radius: 99px; padding: .5vmin 2.2vmin; }
   body.cover #bar { left: 6vmin; right: 6vmin; }
@@ -303,8 +314,8 @@ const params = new URLSearchParams(location.search);
 const COVER = params.get("view") === "cover";
 document.body.classList.toggle("cover", COVER);
 
-// At most 90 characters (2 lines of ~45); longer text is cut at the last word and ends with an ellipsis
-const MAX = 90;
+// Safety cap for absurdly long metadata; anything that doesn't fit scrolls (see fit())
+const MAX = 200;
 const clip = t => {
   t = (t || "").trim();
   if (t.length <= MAX) return t;
@@ -345,9 +356,9 @@ function render() {
   const text = [d.title, d.artist, d.album].join("|");
   if (text !== lastText) {
     lastText = text;
-    $("title").textContent = clip(d.title);
-    $("artist").textContent = clip(d.artist);
-    $("album").textContent = clip(d.album);
+    $("title").dataset.text = clip(d.title);
+    $("artist").dataset.text = clip(d.artist);
+    $("album").dataset.text = clip(d.album);
     if (COVER) $("footer").innerHTML = chips(d);
     fit();
   }
@@ -380,31 +391,89 @@ async function poll() {
   render();
 }
 
-// 1) Each line shrinks on its own until it fits in 2 lines.
+// Minimum size of each line: the size at which this many characters fill the line.
+// Lower = bigger minimum. Past that, the line stops shrinking and scrolls instead.
+const MIN_CHARS = { title: 25, artist: 20, album: 30 };
+const SAMPLE = "The quick brown fox jumps over the lazy dog";
+const ctx = document.createElement("canvas").getContext("2d");
+const px = el => parseFloat(getComputedStyle(el).fontSize);
+function minPx(el) {
+  const cs = getComputedStyle(el);
+  ctx.font = `${cs.fontWeight} 100px ${cs.fontFamily}`;
+  const charW = ctx.measureText(SAMPLE).width / SAMPLE.length / 100;  // average char width per px of font size
+  return el.clientWidth / (MIN_CHARS[el.id] * charW);
+}
+
+// Two copies side by side: moving left by exactly one copy ends where it started, so it loops seamlessly
+function scroll(el) {
+  const t = esc(el.dataset.text);
+  el.classList.add("scroll");
+  el.innerHTML = `<span class="run"><span>${t}</span><span aria-hidden="true">${t}</span></span>`;
+}
+
+// One line at a time: title goes once around, then artist, then album, and again.
+// A new fit() bumps scrollTurn, which stops the previous loop.
+let scrollTurn = 0;
+async function scrollInTurns(els) {
+  const turn = ++scrollTurn;
+  if (!els.length) return;
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  while (turn === scrollTurn) {
+    for (const el of els) {
+      await wait(2000);
+      if (turn !== scrollTurn) return;
+      const run = el.querySelector(".run");
+      const secs = run.firstChild.offsetWidth / (px(el) * 1.25);  // ~2 characters per second
+      el.classList.add("moving");
+      await run.animate([{ transform: "translateX(0)" }, { transform: "translateX(-50%)" }],
+        { duration: secs * 1000, easing: "linear" }).finished.catch(() => {});
+      el.classList.remove("moving");
+    }
+  }
+}
+
+// 1) Each line shrinks on its own until it fits in one line (but not below its minimum size).
 // 2) Keep the hierarchy: title > artist > album.
 // 3) If the three together still don't fit on screen, shrink them all proportionally.
+// 4) Lines that don't fit even at their minimum size scroll.
 function fit() {
   const main = document.querySelector("main"), meta = $("meta");
   const els = ["title", "artist", "album"].map($);
-  const twoLines = el => el.scrollHeight <= parseFloat(getComputedStyle(el).lineHeight) * 2 + 2
-    && el.scrollWidth <= el.clientWidth + 1;
+  const fits = el => el.scrollWidth <= el.clientWidth + 1;
   main.style.setProperty("--k", 1);
+  for (const el of els) {
+    el.classList.remove("scroll", "moving");
+    el.textContent = el.dataset.text || "";
+    el.style.setProperty("--f", 1);
+    el.style.setProperty("--min", "0px");
+  }
+  for (const el of els) {
+    el.min = Math.min(minPx(el), px(el));  // never bigger than the full size
+    el.style.setProperty("--min", `${el.min}px`);
+  }
+  const atMin = el => px(el) <= el.min + 0.5;
   for (const el of els) {
     for (let f = 1; f >= 0.3; f -= 0.03) {
       el.style.setProperty("--f", f);
-      if (twoLines(el)) break;
+      if (fits(el) || atMin(el)) break;
     }
   }
-  // Artist is at most 80% of the title size, album at most 80% of the artist size
-  const px = el => parseFloat(getComputedStyle(el).fontSize);
+  // Artist is at most 80% of the title size, album at most 80% of the artist size (this wins over the minimum)
   for (let i = 1; i < els.length; i++) {
-    const limit = px(els[i - 1]) * 0.8, cur = px(els[i]);
-    if (cur > limit) els[i].style.setProperty("--f", parseFloat(els[i].style.getPropertyValue("--f")) * limit / cur);
+    const el = els[i], limit = px(els[i - 1]) * 0.8, cur = px(el);
+    if (cur > limit) {
+      el.min = Math.min(el.min, limit);
+      el.style.setProperty("--min", `${el.min}px`);
+      el.style.setProperty("--f", parseFloat(el.style.getPropertyValue("--f")) * limit / cur);
+    }
   }
   for (let k = 1; k >= 0.3; k -= 0.03) {
     main.style.setProperty("--k", k);
-    if (meta.scrollHeight <= meta.clientHeight + 1 && els.every(twoLines)) return;
+    if (meta.scrollHeight <= meta.clientHeight + 1) break;
   }
+  const moving = els.filter(el => el.dataset.text && !fits(el));
+  moving.forEach(scroll);
+  scrollInTurns(moving);
 }
 
 function progress() {

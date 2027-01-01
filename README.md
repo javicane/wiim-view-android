@@ -12,7 +12,7 @@ I kept the default view simple: just big text, readable from across the room. If
 
 ## Features
 
-- **Big, readable text.** Song, artist and album auto-size to fill the screen. Long names wrap to at most two lines (cut at 90 characters) and the title always stays the largest.
+- **Big, readable text.** Song, artist and album auto-size to fill the screen, one line each, and the title stays the largest. Long names don't shrink past a readable size (about 25 characters per line, 20 for the artist): they scroll sideways instead, like a ticker.
 - **Two views:** a simple, text-only view, and a cover view with album art, a blurred background and source / quality / volume.
 - **Progress bar** at the bottom.
 - **Idle screen.** When nothing is playing (or you're on a TV / HDMI / optical input, which has no track info), it shows a clock, the current source and the volume.
